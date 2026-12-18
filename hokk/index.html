@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+  <!DOCTYPE html>
 <html lang="ru">
 <head>
 <meta charset="utf-8">
@@ -7,8 +7,7 @@
   html,body{margin:0;background:#1a1a1a;display:flex;justify-content:center;align-items:center;height:100vh;font-family:Arial,Helvetica,sans-serif;}
   canvas{box-shadow:0 0 24px rgba(0,0,0,.7);border-radius:6px;}
 </style>
-</head>
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='12' fill='%231a1a1a'/><circle cx='32' cy='34' r='14' fill='%23e8eef5' stroke='%23000' stroke-width='2'/><circle cx='32' cy='34' r='4' fill='%23111'/><rect x='10' y='8' width='44' height='10' rx='3' fill='%23e8eef5' stroke='%23000' stroke-width='2'/><text x='32' y='18' font-family='Arial' font-size='9' font-weight='bold' text-anchor='middle' fill='%23111'>0 : 0</text></svg>">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='12' fill='%231a1a1a'/><circle cx='32' cy='34' r='14' fill='%23e8eef5' stroke='%23000' stroke-width='2'/><circle cx='32' cy='34' r='4' fill='%23111'/><rect x='10' y='8' width='44' height='10' rx='3' fill='%23e8eef5' stroke='%23000' stroke-width='2'/><text x='32' y='18' font-family='Arial' font-size='9' font-weight='bold' text-anchor='middle' fill='%23111'>0 : 0</text></svg>">
 <body>
 <canvas id="cv" width="900" height="630"></canvas>
 <script>
@@ -25,7 +24,7 @@ const CFG = {
   PLAYER_R:          15,
   PLAYER_SPEED:      2.1,
   PLAYER_ACCEL:      0.15,
-  PLAYER_TURN_RATE:  0.10,
+  PLAYER_TURN_RATE:  0.05,
 
   AI_UPDATE_EVERY:   4,
   SHOT_RADIUS:       34,
@@ -35,23 +34,66 @@ const CFG = {
   SHOT_ACCURACY:     0.72,
   PASS_COOLDOWN:     45,
   SHOT_COOLDOWN:     40,
-  TACKLE_RADIUS:     28,      //было26
-  POKE_RADIUS:       90,   // радиус, с которого игрок может «толкнуть» остановившуюся шайбу
-  POKE_SPEED:        10,   // скорость толчка
+  TACKLE_RADIUS:     28,
+  POKE_RADIUS:       90,
+  POKE_SPEED:        10,
 
   FACEOFF_DELAY:     60,
 
-  GOAL_HOLD_TIME: 120,   // кадров (2 сек при 60 fps)
-  PUCK_SUBSTEPS: 4,   // сколько подшагов за кадр (можно 4–8)
-  PASS_SPEED_RW:     10,   // скорость паса правого нападающего (средняя)
-
+  GOAL_HOLD_TIME: 120,
+  PUCK_SUBSTEPS: 4,
+  PASS_SPEED_RW:     10,
 
   GOALIE_CLEAR_RADIUS: 70,
   GOALIE_CLEAR_SPEED:  16,
 
+  STUCK_TIME:        5,
+  STUCK_RADIUS:      90,
+  STUCK_CHASER_TIMEOUT: 3,
+
+  NET_FILL:          'rgba(255,255,255,0.85)',
+
   SHOW_TRAJECTORIES: false,
   TRAJ_ALPHA:        0.35
 };
+
+/* Звук хоккея */
+let hockeySound = null;
+let soundEnabled = false;
+
+/* Кнопка звука */
+const soundBtn = {
+  x: 0, y: 0, w: 0, h: 0,
+  pad: 6
+};
+
+/* Ползунки управления вратарями */
+const goalieSliderBlue = {
+  x: 0, y: 0, w: 0, h: 0,
+  value: 0.5,
+  dragging: false
+};
+const goalieSliderRed = {
+  x: 0, y: 0, w: 0, h: 0,
+  value: 0.5,
+  dragging: false
+};
+const SLIDER_W = 14;
+const SLIDER_PAD = 10;
+const SLIDER_KNOB_R = 10;
+
+const TICKER_TEXT = [
+  'СИНИЕ АТАКУЮТ ОПАСНО: БРОСОК ОТ СИНЕЙ ЛИНИИ',
+  'КРАСНЫЕ ОТВЕЧАЮТ: ПЕРЕХВАТ В СРЕДНЕЙ ЗОНЕ',
+  'ВРАТАРЬ СИНИХ ДЕРЖИТ ИГРУ: ОТБИВ У БЛИЖНЕГО УГЛА',
+  'СУДЬЯ ФИКСИРУЕТ ПОЛОЖЕНИЕ ВНЕ ИГРЫ',
+  'ТАЙМ-АУТ: КОМАНДЫ ГОТОВЯТСЯ К ВБРАСЫВАНИЮ',
+  'ОПАСНЫЙ МОМЕНТ: ШАЙБА ПРОШЛА РЯДОМ СО ШТАНГОЙ',
+  'КРАСНЫЕ МЕНЯЮТ ЗВЕНО: СВЕЖИЕ СИЛЫ НА ЛЬДУ',
+  'СИНИЕ ПРЕССУЮТ: ДВА БРОСКА ПОДРЯД' ];
+let tickerX = 0;
+const TICKER_SPEED = 1.5;
+const TICKER_Y_OFFSET = 12;
 
 /* ============================================================
    КАНВАС / СИСТЕМА КООРДИНАТ
@@ -84,7 +126,6 @@ const border = [
   [-316.56,-213.07],[316.56,-213.07],[316.56,213.07],[-316.56,213.07]
 ];
 
-/* РЕАЛЬНЫЙ КОНТУР ПОЛЯ — 31 точка из OBJ */
 const field = [
   [228.111084,198.000000],[243.111084,195.000000],[257.111084,188.000000],
   [268.111084,178.000000],[277.111084,167.000000],[285.111084,153.000000],
@@ -126,17 +167,99 @@ const blueGate = [
 const redGateCanvas  = redGate.map(([x,z]) => toCanvas(x, z));
 const blueGateCanvas = blueGate.map(([x,z]) => toCanvas(x, z));
 
-/* Линии ворот (передняя сторона, обращённая к полю) */
-// Красные ворота: передняя сторона — между redGate[0] и redGate[11] (мин. x в OBJ → мин. x в canvas)
 const redGateLine = {
   x1: redGateCanvas[0][0], y1: redGateCanvas[0][1],
   x2: redGateCanvas[11][0], y2: redGateCanvas[11][1]
 };
-// Синие ворота: передняя сторона — между blueGate[0] и blueGate[11] (макс. x в OBJ → макс. x в canvas)
 const blueGateLine = {
   x1: blueGateCanvas[0][0], y1: blueGateCanvas[0][1],
   x2: blueGateCanvas[11][0], y2: blueGateCanvas[11][1]
 };
+
+function buildGateWalls(gateCanvas, openIdxA, openIdxB){
+  const walls = [];
+  const n = gateCanvas.length;
+  for (let i = 0; i < n; i++){
+    const j = (i + 1) % n;
+    if ((i === openIdxA && j === openIdxB) || (i === openIdxB && j === openIdxA)) continue;
+    walls.push({
+      ax: gateCanvas[i][0], ay: gateCanvas[i][1],
+      bx: gateCanvas[j][0], by: gateCanvas[j][1]
+    });
+  }
+  return walls;
+}
+const gateWallsRed  = buildGateWalls(redGateCanvas,  0, 11);
+const gateWallsBlue = buildGateWalls(blueGateCanvas, 0, 11);
+
+const redGateBack = {
+  x: redGateCanvas[5][0]-15,
+  y: (redGateCanvas[5][1] + redGateCanvas[6][1]) / 2
+};
+const blueGateBack = {
+  x:  blueGateCanvas[6][0]+15,
+  y: (blueGateCanvas[5][1] + blueGateCanvas[6][1]) / 2
+};
+
+/* ============================================================
+   СЕТКИ ВОРОТ — треугольники из OBJ
+   ============================================================ */
+const redNetVertsRaw = [
+  [175.000000,-40.999996],[187.000000,-37.999996],[197.000000,-32.999996],
+  [206.000000,-24.000000],[211.000000,-13.000000],[213.000000,-2.000000],
+  [213.000000,13.666664],[211.000000,24.666664],[206.000000,35.666664],
+  [197.000000,44.666664],[187.000000,49.666664],[175.000000,52.666664],
+  [186.740143,7.319702],[177.686310,7.319702],[177.686310,20.818157],
+  [186.740143,20.818157],[197.293442,7.319702],[188.239609,7.319702],
+  [188.239609,20.818157],[197.293442,20.818157],[208.873520,7.319702],
+  [198.949692,7.319702],[198.949692,20.818157],[208.003525,20.818157],
+  [198.963135,36.637459],[202.383514,33.030041],[205.403061,27.952930],
+  [207.353729,23.116316],[198.936417,23.116316],[197.293442,23.091625],
+  [188.239609,23.091625],[188.239609,36.590080],[197.293442,36.590080],
+  [186.740143,23.091625],[177.686310,23.091625],[177.686310,36.590080],
+  [186.740143,36.590080],[182.155350,46.658066],[186.778183,45.215096],
+  [186.778183,38.962234],[177.692841,38.908791],[177.719559,47.379547],
+  [188.221161,44.573776],[192.897446,42.035221],[197.092743,38.908791],
+  [188.247879,38.935513],[186.740143,-9.124538],[177.686310,-9.124538],
+  [177.686310,4.373915],[186.740143,4.373915],[197.293442,-9.124538],
+  [188.239609,-9.124538],[188.239609,4.373915],[197.293442,4.373915],
+  [208.003525,-9.124538],[198.949692,-9.124538],[198.949692,4.373915],
+  [208.873520,4.373915],[198.936417,-11.422699],[207.353729,-11.422699],
+  [205.403061,-16.259312],[202.383514,-21.336422],[198.963135,-24.943844],
+  [197.293442,-24.896465],[188.239609,-24.896465],[188.239609,-11.398006],
+  [197.293442,-11.398006],[186.740143,-24.896465],[177.686310,-24.896465],
+  [177.686310,-11.398006],[186.740143,-11.398006],[177.719559,-35.685932],
+  [177.692841,-27.215176],[186.778183,-27.268620],[186.778183,-33.521481],
+  [182.155350,-34.964451],[188.247879,-27.241894],[197.092743,-27.215176],
+  [192.897446,-30.341602],[188.221161,-32.880161]
+];
+
+const redNetTris = [
+  [62,61,77],[13,0,11],[14,13,11],[15,14,27],[28,27,14],[29,28,14],
+  [21,20,48],[49,48,20],[46,49,51],[52,51,49],[12,15,17],[18,17,15],
+  [18,15,27],[30,29,14],[19,18,27],[50,53,55],[56,55,53],[16,19,21],
+  [22,21,19],[52,49,20],[16,21,48],[53,52,20],[17,16,48],[33,30,14],
+  [22,19,27],[34,33,14],[34,14,11],[35,34,11],[55,54,58],[59,58,54],
+  [56,53,20],[40,39,35],[40,35,11],[41,40,11],[36,35,39],[23,22,27],
+  [12,17,48],[57,56,20],[13,12,48],[0,13,48],[0,48,47],[41,11,10],
+  [37,41,10],[38,37,10],[63,62,77],[39,38,42],[39,42,45],[38,10,9],
+  [42,38,9],[43,42,9],[44,43,9],[44,9,8],[64,63,77],[64,77,76],
+  [58,62,63],[58,63,66],[28,29,32],[24,28,32],[55,58,66],[50,55,66],
+  [72,68,67],[73,72,67],[73,67,64],[73,64,76],[73,76,79],[74,73,79],
+  [36,39,45],[50,66,65],[51,50,65],[46,51,65],[65,64,67],[65,67,70],
+  [46,65,70],[46,70,69],[47,46,69],[0,47,69],[0,69,68],[0,68,72],
+  [0,72,71],[1,0,71],[1,71,75],[1,75,74],[2,1,74],[2,74,79],
+  [2,79,78],[2,78,77],[3,2,77],[3,77,61],[4,3,61],[4,61,60],
+  [4,60,59],[5,4,59],[5,59,54],[5,54,57],[6,5,57],[6,57,20],
+  [6,20,23],[7,6,23],[7,23,27],[8,7,27],[8,27,26],[8,26,25],
+  [44,8,25],[44,25,24],[44,24,32],[44,32,31],[45,44,31],[36,45,31],
+  [36,31,30],[33,36,30]
+];
+
+const blueNetVertsRaw = redNetVertsRaw.map(([x, z]) => [-x-3, z]);
+const blueNetTris = redNetTris;
+const redNetVertsCanvas  = redNetVertsRaw.map(([x,z]) => toCanvas(x, z));
+const blueNetVertsCanvas = blueNetVertsRaw.map(([x,z]) => toCanvas(x, z));
 
 /* ============================================================
    ТРАЕКТОРИИ
@@ -273,6 +396,11 @@ Promise.all([
   console.error(err);
 });
 
+/* Загружаем звук (не блокирует игру, если файла нет — просто не будет звука) */
+hockeySound = new Audio('hokfon.mp3');
+hockeySound.loop = true;
+hockeySound.volume = 0.4;
+
 /* ============================================================
    ГЕОМЕТРИЯ ТРАЕКТОРИЙ
    ============================================================ */
@@ -303,6 +431,7 @@ function samplePath(path, t){
     d -= s.len;
   }
 }
+
 function nearestT(path, px, pz){
   let best = { dist: Infinity, t: 0 };
   let acc = 0;
@@ -321,7 +450,23 @@ function nearestT(path, px, pz){
   return best.t;
 }
 
-/* ближайшая точка на полигоне + нормаль */
+function nearestOnPath(path, px, pz){
+  let best = { dist: Infinity, t: 0, x: 0, z: 0 };
+  let acc = 0;
+  for (const s of path.segs){
+    const vx = px - s.a[0], vz = pz - s.a[1];
+    const proj = s.len > 0 ? Math.max(0, Math.min(1, (vx*s.dx + vz*s.dz) / s.len)) : 0;
+    const qx = s.a[0] + s.dx*proj;
+    const qz = s.a[1] + s.dz*proj;
+    const dist = Math.hypot(px-qx, pz-qz);
+    if (dist < best.dist){
+      best = { dist, t: (acc + proj*s.len) / path.total, x: qx, z: qz };
+    }
+    acc += s.len;
+  }
+  return best;
+}
+
 function nearestOnPolygon(poly, px, py){
   let best = { dist: Infinity, x: 0, y: 0, nx: 0, ny: 0 };
   for (let i=0;i<poly.length;i++){
@@ -343,6 +488,29 @@ function nearestOnPolygon(poly, px, py){
   return best;
 }
 
+function bounceOffWall(p, wall){
+  const dx = wall.bx - wall.ax, dy = wall.by - wall.ay;
+  const len2 = dx*dx + dy*dy;
+  let t = len2 > 0 ? ((p.x - wall.ax)*dx + (p.y - wall.ay)*dy) / len2 : 0;
+  t = Math.max(0, Math.min(1, t));
+  const qx = wall.ax + dx*t;
+  const qy = wall.ay + dy*t;
+  const ddx = p.x - qx, ddy = p.y - qy;
+  const dist = Math.hypot(ddx, ddy);
+  if (dist >= CFG.PUCK_R) return false;
+  const nx = ddx / (dist || 1);
+  const ny = ddy / (dist || 1);
+  const push = CFG.PUCK_R - dist;
+  p.x += nx * push;
+  p.y += ny * push;
+  const vn = p.vx * nx + p.vz * ny;
+  if (vn < 0){
+    p.vx -= (1 + CFG.WALL_BOUNCE) * vn * nx;
+    p.vz -= (1 + CFG.WALL_BOUNCE) * vn * ny;
+  }
+  return true;
+}
+
 /* ============================================================
    СОСТОЯНИЕ ИГРЫ
    ============================================================ */
@@ -354,16 +522,20 @@ const state = {
   lastScorer: null,
   cooldown: { blue:0, red:0 },
   goalTimer: 0,
-  goalTeam: null,   // 'blue' | 'red' — кто забивает
+  goalTeam: null,
 
-  lastPasser: null,    // игрок, отдавший последний пас
-  lastReceiver: null,  // игрок, принявший последний пас
-  lastDirX: 0,         // направление последнего паса (единичный вектор)
+  lastPasser: null,
+  lastReceiver: null,
+  lastDirX: 0,
   lastDirZ: 0,
 
-  goalEntered: false,  // шайба пересекла линию ворот с поля (правильный вход)
-  goalSide: null,      // 'red' | 'blue' — в какие ворота был правильный вход
-  goalScored: false    // гол уже зафиксирован (шайба правильно пересекла линию)
+  puckStuckTimer: 0,
+  stuckChaser: null,
+  stuckChaserTimer: 0,
+
+  goalEntered: false,
+  goalSide: null,
+  goalScored: false
 };
 
 function initGame(){
@@ -388,17 +560,7 @@ function initGame(){
 }
 
 function resetPuckCenter(){
-  // вбрасываем шайбу рядом с центральным игроком синих,
-  // чтобы игра сразу начиналась
-  const center = state.players.find(p => p.name === 'blue_c')
-              || state.players.find(p => p.role === 'field');
-  let cx, cy;
-  if (center){
-    const s = samplePath(center.path, center.t);
-    cx = s.x; cy = s.z;
-  } else {
-    [cx, cy] = toCanvas(0, 0);
-  }
+  const [cx, cy] = toCanvas(-1, 8);
   state.puck.x = cx; state.puck.y = cy;
   const a = Math.random() * Math.PI * 2;
   const s = 6 + Math.random() * 4;
@@ -413,6 +575,10 @@ function resetPuckCenter(){
   state.goalEntered = false;
   state.goalSide = null;
   state.goalScored = false;
+
+  state.puckStuckTimer = 0;
+  state.stuckChaser = null;
+  state.stuckChaserTimer = 0;
 }
 
 /* ============================================================
@@ -500,6 +666,21 @@ function drawPuck(){
   ctx.fillStyle = 'rgba(255,255,255,0.15)'; ctx.fill();
 }
 
+function drawGateNet(verts, tris){
+  ctx.save();
+  ctx.fillStyle = CFG.NET_FILL;
+  for (const tri of tris){
+    const a = verts[tri[0]], b = verts[tri[1]], c = verts[tri[2]];
+    ctx.beginPath();
+    ctx.moveTo(a[0], a[1]);
+    ctx.lineTo(b[0], b[1]);
+    ctx.lineTo(c[0], c[1]);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
 function drawScoreboard(){
   const [gx1, gy1] = toCanvas(gateBoard[0][0], gateBoard[0][1]);
   const [gx2, gy2] = toCanvas(gateBoard[2][0], gateBoard[2][1]);
@@ -509,7 +690,7 @@ function drawScoreboard(){
   ctx.fillRect(x, y, w, h);
   ctx.strokeStyle = '#666'; ctx.lineWidth = 2; ctx.strokeRect(x, y, w, h);
   ctx.fillStyle = '#fff';
-  ctx.font = 'bold 26px Arial'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.font = 'bold 21px Arial'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   ctx.fillText(`${state.score.blue}  :  ${state.score.red}`, x + w/2, y + h/2);
 
   ctx.font = 'bold 12px Arial';
@@ -517,6 +698,99 @@ function drawScoreboard(){
   ctx.fillText('СИН', x + w*0.12, y + h - 10);
   ctx.fillStyle = '#ff7b7b';
   ctx.fillText('КРАС', x + w*0.88, y + h - 10);
+
+  const bs = 18;
+  const bx = x + w - bs - soundBtn.pad;
+  const by = y + soundBtn.pad;
+  soundBtn.x = bx; soundBtn.y = by; soundBtn.w = bs; soundBtn.h = bs;
+
+  ctx.fillStyle = soundEnabled ? 'rgba(59,130,246,0.9)' : 'rgba(80,80,80,0.9)';
+  ctx.fillRect(bx, by, bs, bs);
+
+  ctx.strokeStyle = '#aaa'; ctx.lineWidth = 1;
+  ctx.strokeRect(bx, by, bs, bs);
+
+  ctx.save();
+  ctx.translate(bx + bs/2, by + bs/2);
+  ctx.fillStyle = '#fff';
+  ctx.strokeStyle = '#fff';
+  ctx.lineWidth = 1.5;
+
+  ctx.beginPath();
+  ctx.moveTo(-4, -2);
+  ctx.lineTo(0, -5);
+  ctx.lineTo(0, 5);
+  ctx.lineTo(-4, 2);
+  ctx.closePath();
+  ctx.fill();
+
+  if (soundEnabled){
+    ctx.beginPath();
+    ctx.arc(1, 0, 4, -Math.PI/2, Math.PI/2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(1, 0, 6, -Math.PI/2, Math.PI/2);
+    ctx.stroke();
+  } else {
+    ctx.beginPath();
+    ctx.moveTo(2, -3); ctx.lineTo(6, 3);
+    ctx.moveTo(6, -3); ctx.lineTo(2, 3);
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+function toggleSound(){
+  soundEnabled = !soundEnabled;
+  if (!hockeySound) return;
+  try {
+    if (soundEnabled){
+      hockeySound.play().catch(() => {});
+    } else {
+      hockeySound.pause();
+    }
+  } catch(e){ /* игнорируем */ }
+}
+
+function drawTicker(){
+  const [gx1, gy1] = toCanvas(gateBoard[0][0], gateBoard[0][1]);
+  const [gx2, gy2] = toCanvas(gateBoard[2][0], gateBoard[2][1]);
+  const boardY = Math.min(gy1, gy2);
+  const boardH = Math.abs(gy2 - gy1);
+
+  const [bx1, by1] = toCanvas(-316.565430, 213.075821);
+  const [bx2, by2] = toCanvas( 316.565399, -213.075836);
+  const imgX = Math.min(bx1, bx2);
+  const imgY = Math.min(by1, by2);
+  const imgW = Math.abs(bx2 - bx1);
+  const imgH = Math.abs(by2 - by1);
+
+  const y = boardY + boardH / 2;
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(imgX, imgY, imgW, imgH);
+  ctx.clip();
+
+  ctx.font = 'bold 12px Arial';
+  ctx.fillStyle = '#1e3a8a';
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+
+  let cx = tickerX;
+  let totalWidth = 0;
+  for (const phrase of TICKER_TEXT){
+    const w = ctx.measureText(phrase).width + 60;
+    ctx.fillText(phrase, cx, y);
+    cx += w;
+    totalWidth += w;
+  }
+
+  tickerX -= TICKER_SPEED;
+  if (tickerX < -totalWidth) tickerX = PLAY.x + PLAY.w;
+
+  ctx.restore();
 }
 
 function drawFaceoffBanner(){
@@ -534,10 +808,88 @@ function drawFaceoffBanner(){
 }
 
 /* ============================================================
-   ФИЗИКА ШАЙБЫ (борта — по контуру поля)
+   ПОЛЗУНКИ УПРАВЛЕНИЯ ВРАТАРЯМИ
+   ============================================================ */
+function drawSliders(){
+  goalieSliderBlue.x = SLIDER_PAD;
+  goalieSliderBlue.y = PLAY.y;
+  goalieSliderBlue.w = SLIDER_W;
+  goalieSliderBlue.h = PLAY.h;
+
+  goalieSliderRed.x = W - SLIDER_PAD - SLIDER_W;
+  goalieSliderRed.y = PLAY.y;
+  goalieSliderRed.w = SLIDER_W;
+  goalieSliderRed.h = PLAY.h;
+
+  drawSlider(goalieSliderBlue, '#1e3a8a', '#6fa8ff');
+  drawSlider(goalieSliderRed,  '#7f1d1d', '#ff7b7b');
+}
+
+function drawSlider(slider, trackColor, knobColor){
+  const { x, y, w, h, value } = slider;
+  const cx = x + w / 2;
+
+  ctx.fillStyle = trackColor;
+  ctx.fillRect(x, y, w, h);
+
+  const knobY = y + value * h;
+  ctx.beginPath();
+  ctx.arc(cx, knobY, SLIDER_KNOB_R, 0, Math.PI * 2);
+  ctx.fillStyle = knobColor;
+  ctx.fill();
+  ctx.strokeStyle = '#fff';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  ctx.save();
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 10px Arial';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.translate(cx, y - 12);
+  ctx.fillText('ВР', 0, 0);
+  ctx.restore();
+}
+
+function getPointerPos(e){
+  const rect = cv.getBoundingClientRect();
+  const scaleX = cv.width / rect.width;
+  const scaleY = cv.height / rect.height;
+  const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+  const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+  return {
+    x: (clientX - rect.left) * scaleX,
+    y: (clientY - rect.top) * scaleY
+  };
+}
+
+function hitSlider(slider, mx, my){
+  const cx = slider.x + slider.w / 2;
+  const knobY = slider.y + slider.value * slider.h;
+  const dx = mx - cx;
+  const dy = my - knobY;
+  if (dx*dx + dy*dy <= SLIDER_KNOB_R * SLIDER_KNOB_R * 4) return true;
+  if (mx >= slider.x && mx <= slider.x + slider.w &&
+      my >= slider.y && my <= slider.y + slider.h) return true;
+  return false;
+}
+
+function setSliderFromPointer(slider, my){
+  let v = (my - slider.y) / slider.h;
+  v = Math.max(0, Math.min(1, v));
+  slider.value = v;
+}
+
+/* ============================================================
+   ФИЗИКА ШАЙБЫ
    ============================================================ */
 function updatePuck(dt){
   const p = state.puck;
+
+  if (state.goalScored){
+    p.vx = 0; p.vz = 0;
+    return;
+  }
 
   p.vx *= CFG.FRICTION;
   p.vz *= CFG.FRICTION;
@@ -555,31 +907,26 @@ function updatePuck(dt){
     p.x += p.vx * subDt;
     p.y += p.vz * subDt;
 
-    // ворота — проверяем на каждом подшаге
     const inRed  = pointInPolygon(redGateCanvas,  p.x, p.y);
     const inBlue = pointInPolygon(blueGateCanvas, p.x, p.y);
 
     if (inRed){
-      // красные ворота — гол синих, только если шайба пересекла
-      // ПЕРЕДНЮЮ линию (со стороны поля) и летела ВПРАВО
       const crossed = segmentIntersect(
         prevX, prevY, p.x, p.y,
         redGateLine.x1, redGateLine.y1, redGateLine.x2, redGateLine.y2
       );
+
       if (p.vx > 0 && crossed){
-        // правильный вход с поля — гол зафиксирован
         state.goalScored = true;
         state.goalEntered = true;
         state.goalSide = 'red';
         if (state.goalTeam !== 'blue'){ state.goalTeam = 'blue'; state.goalTimer = CFG.GOAL_HOLD_TIME; }
+        p.x = redGateBack.x;
+        p.y = redGateBack.y;
         p.vx = 0; p.vz = 0;
         break;
-      } else if (state.goalScored && state.goalSide === 'red'){
-        // гол уже зафиксирован ранее — шайба может вылететь, гол всё равно
-        p.vx = 0; p.vz = 0;
-        break;
-      } else {
-        // вход с тыла/сбоку — выталкиваем обратно в поле
+      }
+      else {
         p.vx = Math.abs(p.vx) * 0.5;
         p.vz *= 0.5;
         p.x -= 2;
@@ -596,18 +943,21 @@ function updatePuck(dt){
         state.goalEntered = true;
         state.goalSide = 'blue';
         if (state.goalTeam !== 'red'){ state.goalTeam = 'red'; state.goalTimer = CFG.GOAL_HOLD_TIME; }
+        p.x = blueGateBack.x;
+        p.y = blueGateBack.y;
         p.vx = 0; p.vz = 0;
         break;
-      } else if (state.goalScored && state.goalSide === 'blue'){
-        p.vx = 0; p.vz = 0;
-        break;
-      } else {
+      }
+      else {
         p.vx = -Math.abs(p.vx) * 0.5;
         p.vz *= 0.5;
         p.x += 2;
         break;
       }
     }
+
+    for (const wall of gateWallsRed)  bounceOffWall(p, wall);
+    for (const wall of gateWallsBlue) bounceOffWall(p, wall);
 
     const near = nearestOnPolygon(fieldCanvas, p.x, p.y);
     if (near.dist < CFG.PUCK_R){
@@ -630,6 +980,8 @@ function updatePuck(dt){
 }
 
 function puckVsPlayers(){
+  if (state.goalScored) return;
+
   const p = state.puck;
   for (const pl of state.players){
     const s = samplePath(pl.path, pl.t);
@@ -640,16 +992,12 @@ function puckVsPlayers(){
       const nx = dx / (dist || 1), nz = dz / (dist || 1);
       const vn = p.vx*nx + p.vz*nz;
 
-      // если шайба летит К игроку (vn < 0) — это приём паса,
-      // не отбиваем, а даём шайбе «прилипнуть» (останавливаем у игрока)
       if (vn < 0){
-        // мягко останавливаем шайбу у игрока, чтобы teamHasPuck её подхватил
         p.vx *= 3;
         p.vz *= 3;
         p.x = s.x + nx * minDist;
         p.y = s.z + nz * minDist;
       } else {
-        // шайба летит ОТ игрока (отскок) — отражаем как раньше
         p.x = s.x + nx * minDist;
         p.y = s.z + nz * minDist;
         p.vx -= (1 + CFG.PLAYER_BOUNCE) * vn * nx;
@@ -660,11 +1008,9 @@ function puckVsPlayers(){
 }
 
 /* ============================================================
-   ГОЛЫ      checkGoals — гол, если шайба внутри полигона ворот:
+   ГОЛЫ
    ============================================================ */
-
 function checkGoals(){
-  // если гол уже зафиксирован — ничего не делаем, таймер идёт в loop()
   if (state.goalScored) return;
 
   const p = state.puck;
@@ -689,7 +1035,6 @@ function checkGoals(){
     }
     return;
   }
-  // шайба вне зон — сбрасываем таймер и флаг правильного входа
   if (state.goalTeam){
     state.goalTeam = null;
     state.goalTimer = 0;
@@ -723,30 +1068,55 @@ function updateAI(){
   const blueHas = teamHasPuck('blue');
   const redHas  = teamHasPuck('red');
 
+  const stuck = state.puckStuckTimer >= CFG.STUCK_TIME;
+  let stuckChaser = state.stuckChaser;
+  if (stuck && !blueHas && !redHas){
+    if (!stuckChaser){
+      let bestDist = Infinity;
+      for (const pl of state.players){
+        if (pl.role === 'goalie') continue;
+        const near = nearestOnPath(pl.path, p.x, p.y);
+        if (near.dist < bestDist){ bestDist = near.dist; stuckChaser = pl; }
+      }
+      state.stuckChaser = stuckChaser;
+      state.stuckChaserTimer = 0;
+    }
+  } else {
+    state.stuckChaser = null;
+    state.stuckChaserTimer = 0;
+    stuckChaser = null;
+  }
+
   for (const pl of state.players){
     if (pl.role === 'goalie'){
+      // Ручное управление ползунком
+      const slider = (pl.team === 'blue') ? goalieSliderBlue : goalieSliderRed;
+      if (slider.dragging){
+        pl._ai = { mode: 'goalie', targetT: slider.value };
+        pl.speedTarget = 1;
+        continue;
+      }
+
       const gateX = (pl.team === 'blue') ? PLAY.x + 60 : PLAY.x + PLAY.w - 60;
-      const targetZ = Math.max(PLAY.y + 80, Math.min(PLAY.y + PLAY.h - 80, p.y));
+      const targetZ = p.y;
       const desired = nearestT(pl.path, gateX, targetZ);
       const cur = pl.t;
       let dt = desired - cur;
       if (dt > 0.5) dt -= 1;
       if (dt < -0.5) dt += 1;
       pl.speedTarget = Math.sign(dt) * Math.min(1, Math.abs(dt) * 4);
-      pl._ai = { mode: 'goalie' };
+      pl._ai = { mode: 'goalie', targetT: desired };
 
-  // --- выбивание шайбы из зоны досягаемости ---
-  const s = samplePath(pl.path, pl.t);
-  const dPuck = Math.hypot(p.x - s.x, p.y - s.z);
-  const puckStopped = Math.hypot(p.vx, p.vz) < 1;
-  if (dPuck < CFG.GOALIE_CLEAR_RADIUS && puckStopped){
-    // направление — от ворот в поле (в сторону центра/соперника)
-    const dirX = (pl.team === 'blue') ? 1 : -1;
-    const dirY = (Math.random() - 0.5) * 0.6;
-    const len = Math.hypot(dirX, dirY) || 1;
-    p.vx = (dirX / len) * CFG.GOALIE_CLEAR_SPEED;
-    p.vz = (dirY / len) * CFG.GOALIE_CLEAR_SPEED;
-  }
+      const s = samplePath(pl.path, pl.t);
+      const dPuck = Math.hypot(p.x - s.x, p.y - s.z);
+      const puckStopped = Math.hypot(p.vx, p.vz) < 1;
+      if (dPuck < CFG.GOALIE_CLEAR_RADIUS && puckStopped){
+        const dirX = (pl.team === 'blue') ? 1 : -1;
+        const dirY = (Math.random() - 0.5) * 0.6;
+        const len = Math.hypot(dirX, dirY) || 1;
+        p.vx = (dirX / len) * CFG.GOALIE_CLEAR_SPEED;
+        p.vz = (dirY / len) * CFG.GOALIE_CLEAR_SPEED;
+      }
 
       continue;
     }
@@ -770,8 +1140,6 @@ function updateAI(){
           continue;
         }
 
-//////////////////////////
-        // --- ОСОБОЕ ПРАВИЛО: правый нападающий пасует ТОЛЬКО центральному ---
         if (pl.name.endsWith('_rw')){
           const centerName = pl.team + '_c';
           const center = state.players.find(x => x.name === centerName);
@@ -782,7 +1150,6 @@ function updateAI(){
             pl.speedTarget = 1;
             pl._ai = { mode: 'drive', targetT: nearestT(pl.path, ms.x, ms.z) };
           } else {
-            // центра нет — бросок
             const goalX = (pl.team === 'blue') ? PLAY.x + PLAY.w - 20 : PLAY.x + 20;
             const goalY = PLAY.y + PLAY.h/2;
             shootAt(pl, goalX, goalY);
@@ -791,15 +1158,12 @@ function updateAI(){
             pl._ai = { mode: 'drive', targetT: nearestT(pl.path, goalX, goalY) };
           }
         } else {
-          // --- ОБЫЧНЫЕ ПОЛЕВЫЕ: пас в другую сторону ---
           let mates = state.players.filter(
             x => x.team === pl.team && x !== pl && x.role !== 'goalie'
           );
 
-          // 1) не тому, кто отдал последний пас
           if (state.lastPasser) mates = mates.filter(x => x !== state.lastPasser);
 
-          // 2) только в противоположную сторону от прошлого паса
           if (state.lastDirX !== 0 || state.lastDirZ !== 0){
             const sPl = samplePath(pl.path, pl.t);
             mates = mates.filter(x => {
@@ -812,7 +1176,6 @@ function updateAI(){
           }
 
           if (mates.length === 0){
-            // пасовать некому — бросок по воротам
             const goalX = (pl.team === 'blue') ? PLAY.x + PLAY.w - 20 : PLAY.x + 20;
             const goalY = PLAY.y + PLAY.h/2;
             shootAt(pl, goalX, goalY);
@@ -828,7 +1191,6 @@ function updateAI(){
             pl._ai = { mode: 'drive', targetT: nearestT(pl.path, ms.x, ms.z) };
           }
         }
-///////////////////////////////
       }
       const goalX = (pl.team === 'blue') ? PLAY.x + PLAY.w - 80 : PLAY.x + 80;
       const goalY = PLAY.y + PLAY.h/2;
@@ -852,21 +1214,55 @@ function updateAI(){
       const s = samplePath(pl.path, pl.t);
       const d = Math.hypot(p.x - s.x, p.y - s.z);
       const t = nearestT(pl.path, p.x, p.y);
-      pl.speedTarget = (d < 300) ? 1 : 0.55;
-      pl._ai = { mode: 'chase', targetT: t };
 
-      // если шайба остановилась и игрок близко — толкаем её
-      const puckStopped = Math.hypot(p.vx, p.vz) < 1;
-      if (puckStopped && d < CFG.POKE_RADIUS && (pl.shotCd || 0) <= 0){
-        pokePuck(pl);
-        pl.shotCd = CFG.SHOT_COOLDOWN;
+      if (stuckChaser === pl){
+        const near = nearestOnPath(pl.path, p.x, p.y);
+        const step = 0.05;
+        const tFwd = (near.t + step) % 1;
+        const tBack = (near.t - step + 1) % 1;
+        const pFwd = samplePath(pl.path, tFwd);
+        const pBack = samplePath(pl.path, tBack);
+        const dFwd = Math.hypot(p.x - pFwd.x, p.y - pFwd.z);
+        const dBack = Math.hypot(p.x - pBack.x, p.y - pBack.z);
+        const diff = Math.abs(((pl.t - near.t + 1.5) % 1) - 0.5);
+        let targetT;
+        if (diff < 0.02){
+          targetT = (dFwd < dBack) ? tFwd : tBack;
+        } else {
+          targetT = near.t;
+        }
+        pl.speedTarget = 1;
+        pl._ai = { mode: 'chase', targetT };
+        const puckStopped = Math.hypot(p.vx, p.vz) < 1;
+        const chaserPokeRadius = CFG.POKE_RADIUS * 3;
+        if (puckStopped && d < chaserPokeRadius && (pl.shotCd || 0) <= 0){
+          pokePuck(pl);
+          pl.shotCd = CFG.SHOT_COOLDOWN;
+          state.puckStuckTimer = 0;
+          state.stuckChaser = null;
+          state.stuckChaserTimer = 0;
+        }
+      } else if (stuckChaser){
+        const homeX = (pl.team === 'blue') ? PLAY.x + PLAY.w*0.35 : PLAY.x + PLAY.w*0.65;
+        const tHome = nearestT(pl.path, homeX, PLAY.y + PLAY.h/2);
+        pl.speedTarget = 0.4;
+        pl._ai = { mode: 'home', targetT: tHome };
+      } else {
+        pl.speedTarget = (d < 300) ? 1 : 0.55;
+        pl._ai = { mode: 'chase', targetT: t };
+
+        const puckStopped = Math.hypot(p.vx, p.vz) < 1;
+        if (puckStopped && d < CFG.POKE_RADIUS && (pl.shotCd || 0) <= 0){
+          pokePuck(pl);
+          pl.shotCd = CFG.SHOT_COOLDOWN;
+        }
       }
     }
 
     const s = samplePath(pl.path, pl.t);
     const dPuck = Math.hypot(p.x - s.x, p.y - s.z);
     const puckStopped = Math.hypot(p.vx, p.vz) < 1;
-    const hitRadius = puckStopped ? CFG.SHOT_RADIUS * 2 : CFG.SHOT_RADIUS; // для стоящей — шире
+    const hitRadius = puckStopped ? CFG.SHOT_RADIUS * 2 : CFG.SHOT_RADIUS;
 
     if (dPuck < hitRadius && (pl.shotCd || 0) <= 0){
       const goalX = (pl.team === 'blue') ? PLAY.x + PLAY.w - 20 : PLAY.x + 20;
@@ -881,7 +1277,6 @@ function updateAI(){
 }
 
 function shootAt(pl, tx, ty){
-  // бросок начинает новую пару
   state.lastPasser = null;
   state.lastReceiver = null;
   state.lastDirX = 0;
@@ -946,6 +1341,10 @@ function updatePlayers(dt){
     }
 
     if (pl.role === 'goalie'){
+      const ds = pl.speed * dt;
+      const dtT = ds / pl.path.total;
+      pl.t = ((pl.t + dtT) % 1 + 1) % 1;
+
       const s = samplePath(pl.path, pl.t);
       pl.targetAngle = Math.atan2(state.puck.y - s.z, state.puck.x - s.x) + Math.PI/2;
       let da = pl.targetAngle - pl.angle;
@@ -969,7 +1368,7 @@ function updatePlayers(dt){
 }
 
 /* ============================================================
-   для ворот
+   ДЛЯ ВОРОТ
    ============================================================ */
 function pointInPolygon(poly, px, py){
   let inside = false;
@@ -983,13 +1382,11 @@ function pointInPolygon(poly, px, py){
   return inside;
 }
 
-/* Пересекает ли отрезок (ax,ay)-(bx,by) отрезок (cx,cy)-(dx,dy)?
-   Возвращает точку пересечения или null. */
 function segmentIntersect(ax, ay, bx, by, cx, cy, dx, dy){
   const r_x = bx - ax, r_y = by - ay;
   const s_x = dx - cx, s_y = dy - cy;
   const denom = r_x * s_y - r_y * s_x;
-  if (Math.abs(denom) < 1e-9) return null; // параллельны
+  if (Math.abs(denom) < 1e-9) return null;
   const t = ((cx - ax) * s_y - (cy - ay) * s_x) / denom;
   const u = ((cx - ax) * r_y - (cy - ay) * r_x) / denom;
   if (t >= 0 && t <= 1 && u >= 0 && u <= 1){
@@ -998,49 +1395,104 @@ function segmentIntersect(ax, ay, bx, by, cx, cy, dx, dy){
   return null;
 }
 
-/* ============================================================
-  подсветка ворот
-   ============================================================ */
 function drawGoalHighlight(){
   if (!state.goalTeam) return;
   const poly = (state.goalTeam === 'blue') ? redGateCanvas : blueGateCanvas;
-  // красные ворота — синие забивают → подсвечиваем красные
-  // (goalTeam — кто забивает; ворота — противоположные)
   ctx.save();
   ctx.beginPath();
   ctx.moveTo(poly[0][0], poly[0][1]);
   for (let i=1;i<poly.length;i++) ctx.lineTo(poly[i][0], poly[i][1]);
   ctx.closePath();
-  // пульсация
   const pulse = 0.5 + 0.5 * Math.sin(performance.now() / 120);
   ctx.fillStyle = (state.goalTeam === 'blue')
-    ? `rgba(59,130,246,${0.25 + 0.25*pulse})`   // синяя подсветка
-    : `rgba(239,68,68,${0.25 + 0.25*pulse})`;   // красная подсветка
+    ? `rgba(59,130,246,${0.25 + 0.25*pulse})`
+    : `rgba(239,68,68,${0.25 + 0.25*pulse})`;
   ctx.fill();
 
   ctx.restore();
 }
 
-
-
-/* ============================================================
-   толчек
-   ============================================================ */
 function pokePuck(pl){
-  const s = samplePath(pl.path, pl.t);
+  state.puckStuckTimer = 0;
+  state.stuckChaser = null;
+  state.stuckChaserTimer = 0;
+
   const p = state.puck;
-  const dx = p.x - s.x, dz = p.y - s.z;
-  const len = Math.hypot(dx, dz) || 1;
-  // толкаем шайбу от игрока в сторону ворот соперника
   const goalX = (pl.team === 'blue') ? PLAY.x + PLAY.w - 20 : PLAY.x + 20;
   const goalY = PLAY.y + PLAY.h/2;
   let ang = Math.atan2(goalY - p.y, goalX - p.x);
-  // небольшой разброс
   ang += (Math.random() - 0.5) * 0.4;
   p.vx = Math.cos(ang) * CFG.POKE_SPEED;
   p.vz = Math.sin(ang) * CFG.POKE_SPEED;
 }
 
+/* ============================================================
+   ОБРАБОТЧИКИ ВВОДА
+   ============================================================ */
+let audioUnlocked = false;
+
+cv.addEventListener('mousedown', (e) => {
+  const { x, y } = getPointerPos(e);
+
+  // кнопка звука
+  if (x >= soundBtn.x && x <= soundBtn.x + soundBtn.w &&
+      y >= soundBtn.y && y <= soundBtn.y + soundBtn.h){
+    toggleSound();
+    return;
+  }
+
+  // разблокировка звука
+  if (!audioUnlocked && hockeySound){
+    audioUnlocked = true;
+  }
+
+  // ползунки
+  if (hitSlider(goalieSliderBlue, x, y)){ goalieSliderBlue.dragging = true; setSliderFromPointer(goalieSliderBlue, y); }
+  if (hitSlider(goalieSliderRed,  x, y)){ goalieSliderRed.dragging  = true; setSliderFromPointer(goalieSliderRed,  y); }
+});
+
+cv.addEventListener('mousemove', (e) => {
+  if (!goalieSliderBlue.dragging && !goalieSliderRed.dragging) return;
+  const { y } = getPointerPos(e);
+  if (goalieSliderBlue.dragging) setSliderFromPointer(goalieSliderBlue, y);
+  if (goalieSliderRed.dragging)  setSliderFromPointer(goalieSliderRed,  y);
+});
+
+cv.addEventListener('mouseup', () => {
+  goalieSliderBlue.dragging = false;
+  goalieSliderRed.dragging  = false;
+});
+
+cv.addEventListener('touchstart', (e) => {
+  const { x, y } = getPointerPos(e);
+
+  if (x >= soundBtn.x && x <= soundBtn.x + soundBtn.w &&
+      y >= soundBtn.y && y <= soundBtn.y + soundBtn.h){
+    toggleSound();
+    e.preventDefault();
+    return;
+  }
+
+  if (!audioUnlocked && hockeySound){
+    audioUnlocked = true;
+  }
+
+  if (hitSlider(goalieSliderBlue, x, y)){ goalieSliderBlue.dragging = true; setSliderFromPointer(goalieSliderBlue, y); e.preventDefault(); }
+  if (hitSlider(goalieSliderRed,  x, y)){ goalieSliderRed.dragging  = true; setSliderFromPointer(goalieSliderRed,  y); e.preventDefault(); }
+}, { passive: false });
+
+cv.addEventListener('touchmove', (e) => {
+  if (!goalieSliderBlue.dragging && !goalieSliderRed.dragging) return;
+  const { y } = getPointerPos(e);
+  if (goalieSliderBlue.dragging) setSliderFromPointer(goalieSliderBlue, y);
+  if (goalieSliderRed.dragging)  setSliderFromPointer(goalieSliderRed,  y);
+  e.preventDefault();
+}, { passive: false });
+
+cv.addEventListener('touchend', () => {
+  goalieSliderBlue.dragging = false;
+  goalieSliderRed.dragging  = false;
+});
 
 /* ============================================================
    ИГРОВОЙ ЦИКЛ
@@ -1056,13 +1508,20 @@ function loop(now){
       state.lastScorer = null;
     }
   } else {
+
+    const puckSpeed = Math.hypot(state.puck.vx, state.puck.vz);
+    if (puckSpeed < 1 && !state.goalScored){
+      state.puckStuckTimer += dt / 60;
+    } else {
+      state.puckStuckTimer = 0;
+    }
+
     updateAI();
     updatePlayers(dt);
     updatePuck(dt);
     puckVsPlayers();
     checkGoals();
 
-    // отсчёт гола
     if (state.goalTeam && state.goalTimer > 0){
       state.goalTimer -= dt;
       if (state.goalTimer <= 0){
@@ -1094,6 +1553,10 @@ function loop(now){
   for (const pl of sorted) drawPlayer(pl);
 
   drawPuck();
+  drawGateNet(redNetVertsCanvas,  redNetTris);
+  drawGateNet(blueNetVertsCanvas, blueNetTris);
+  drawSliders();
+  drawTicker();
   drawScoreboard();
   drawFaceoffBanner();
 
