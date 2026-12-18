@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+ <!DOCTYPE html>
 <html lang="ru">
 <head>
 <meta charset="utf-8">
@@ -23,10 +23,10 @@ const CFG = {
 
   PLAYER_R:          15,
   PLAYER_SPEED:      2.1,
-  PLAYER_ACCEL:      0.25,
-  PLAYER_TURN_RATE:  0.18,
+  PLAYER_ACCEL:      0.15,
+  PLAYER_TURN_RATE:  0.10,
 
-  AI_UPDATE_EVERY:   6,
+  AI_UPDATE_EVERY:   4,
   SHOT_RADIUS:       34,
   PASS_SPEED:        14,
   SHOT_SPEED:        20,
@@ -34,7 +34,9 @@ const CFG = {
   SHOT_ACCURACY:     0.72,
   PASS_COOLDOWN:     45,
   SHOT_COOLDOWN:     40,
-  TACKLE_RADIUS:     26,
+  TACKLE_RADIUS:     28,      //было26
+  POKE_RADIUS:       90,   // радиус, с которого игрок может «толкнуть» остановившуюся шайбу
+  POKE_SPEED:        10,   // скорость толчка
 
   FACEOFF_DELAY:     60,
 
@@ -122,6 +124,18 @@ const blueGate = [
 ];
 const redGateCanvas  = redGate.map(([x,z]) => toCanvas(x, z));
 const blueGateCanvas = blueGate.map(([x,z]) => toCanvas(x, z));
+
+/* Линии ворот (передняя сторона, обращённая к полю) */
+// Красные ворота: передняя сторона — между redGate[0] и redGate[11] (мин. x в OBJ → мин. x в canvas)
+const redGateLine = {
+  x1: redGateCanvas[0][0], y1: redGateCanvas[0][1],
+  x2: redGateCanvas[11][0], y2: redGateCanvas[11][1]
+};
+// Синие ворота: передняя сторона — между blueGate[0] и blueGate[11] (макс. x в OBJ → макс. x в canvas)
+const blueGateLine = {
+  x1: blueGateCanvas[0][0], y1: blueGateCanvas[0][1],
+  x2: blueGateCanvas[11][0], y2: blueGateCanvas[11][1]
+};
 
 /* ============================================================
    ТРАЕКТОРИИ
@@ -528,24 +542,52 @@ function updatePuck(dt){
   const steps = CFG.PUCK_SUBSTEPS;
   const subDt = dt / steps;
   for (let i = 0; i < steps; i++){
+    const prevX = p.x, prevY = p.y;
     p.x += p.vx * subDt;
     p.y += p.vz * subDt;
 
-// ворота — проверяем на каждом подшаге
-  const inRed  = pointInPolygon(redGateCanvas,  p.x, p.y);
-  const inBlue = pointInPolygon(blueGateCanvas, p.x, p.y);
+    // ворота — проверяем на каждом подшаге
+    const inRed  = pointInPolygon(redGateCanvas,  p.x, p.y);
+    const inBlue = pointInPolygon(blueGateCanvas, p.x, p.y);
 
-  if (inRed){
-    if (state.goalTeam !== 'blue'){ state.goalTeam = 'blue'; state.goalTimer = CFG.GOAL_HOLD_TIME; }
-    // можно остановить шайбу в воротах, чтобы не вылетела
-    p.vx = 0; p.vz = 0;
-    break;
-  }
-  if (inBlue){
-    if (state.goalTeam !== 'red'){ state.goalTeam = 'red'; state.goalTimer = CFG.GOAL_HOLD_TIME; }
-    p.vx = 0; p.vz = 0;
-    break;
-  }
+    if (inRed){
+      // Красные ворота — гол синих.
+      // Проверяем, что шайба пересекла ЛИНИЮ ВОРОТ (переднюю сторону)
+      // снаружи внутрь, то есть летела ВПРАВО и её prevX был слева от линии.
+      const crossed = segmentIntersect(
+        prevX, prevY, p.x, p.y,
+        redGateLine.x1, redGateLine.y1, redGateLine.x2, redGateLine.y2
+      );
+      if (p.vx > 0 && crossed){
+        if (state.goalTeam !== 'blue'){ state.goalTeam = 'blue'; state.goalTimer = CFG.GOAL_HOLD_TIME; }
+        p.vx = 0; p.vz = 0;
+        break;
+      } else {
+        // шайба в красных воротах, но не пересекла линию с поля — выталкиваем
+        p.vx = Math.abs(p.vx) * 0.5;
+        p.vz *= 0.5;
+        p.x -= 2;
+        break;
+      }
+    }
+    if (inBlue){
+      // Синие ворота — гол красных.
+      // Проверяем пересечение передней линии синих ворот.
+      const crossed = segmentIntersect(
+        prevX, prevY, p.x, p.y,
+        blueGateLine.x1, blueGateLine.y1, blueGateLine.x2, blueGateLine.y2
+      );
+      if (p.vx < 0 && crossed){
+        if (state.goalTeam !== 'red'){ state.goalTeam = 'red'; state.goalTimer = CFG.GOAL_HOLD_TIME; }
+        p.vx = 0; p.vz = 0;
+        break;
+      } else {
+        p.vx = -Math.abs(p.vx) * 0.5;
+        p.vz *= 0.5;
+        p.x += 2;
+        break;
+      }
+    }
 
     const near = nearestOnPolygon(fieldCanvas, p.x, p.y);
     if (near.dist < CFG.PUCK_R){
@@ -576,10 +618,20 @@ function puckVsPlayers(){
     const minDist = CFG.PUCK_R + CFG.PLAYER_R;
     if (dist < minDist){
       const nx = dx / (dist || 1), nz = dz / (dist || 1);
-      p.x = s.x + nx * minDist;
-      p.y = s.z + nz * minDist;
       const vn = p.vx*nx + p.vz*nz;
+
+      // если шайба летит К игроку (vn < 0) — это приём паса,
+      // не отбиваем, а даём шайбе «прилипнуть» (останавливаем у игрока)
       if (vn < 0){
+        // мягко останавливаем шайбу у игрока, чтобы teamHasPuck её подхватил
+        p.vx *= 3;
+        p.vz *= 3;
+        p.x = s.x + nx * minDist;
+        p.y = s.z + nz * minDist;
+      } else {
+        // шайба летит ОТ игрока (отскок) — отражаем как раньше
+        p.x = s.x + nx * minDist;
+        p.y = s.z + nz * minDist;
         p.vx -= (1 + CFG.PLAYER_BOUNCE) * vn * nx;
         p.vz -= (1 + CFG.PLAYER_BOUNCE) * vn * nz;
       }
@@ -596,23 +648,22 @@ function checkGoals(){
   const inRed  = pointInPolygon(redGateCanvas,  p.x, p.y);
   const inBlue = pointInPolygon(blueGateCanvas, p.x, p.y);
 
-  // Если шайба в красных воротах — потенциальный гол синих
   if (inRed){
-    if (state.goalTeam !== 'blue'){
-      state.goalTeam = 'blue';
-      state.goalTimer = CFG.GOAL_HOLD_TIME;
+    // гол синих — только если шайба остановлена в воротах после правильного входа
+    // (updatePuck уже проверил пересечение линии и остановил шайбу: p.vx = 0)
+    if (p.vx >= 0 && state.goalTeam === 'blue'){
+      return;
     }
+    // иначе — не гол
     return;
   }
-  // Если в синих — потенциальный гол красных
   if (inBlue){
-    if (state.goalTeam !== 'red'){
-      state.goalTeam = 'red';
-      state.goalTimer = CFG.GOAL_HOLD_TIME;
+    if (p.vx <= 0 && state.goalTeam === 'red'){
+      return;
     }
     return;
   }
-  // Шайба вне зон — сбрасываем таймер
+  // шайба вне зон — сбрасываем таймер
   if (state.goalTeam){
     state.goalTeam = null;
     state.goalTimer = 0;
@@ -775,6 +826,13 @@ function updateAI(){
       const t = nearestT(pl.path, p.x, p.y);
       pl.speedTarget = (d < 300) ? 1 : 0.55;
       pl._ai = { mode: 'chase', targetT: t };
+
+      // если шайба остановилась и игрок близко — толкаем её
+      const puckStopped = Math.hypot(p.vx, p.vz) < 1;
+      if (puckStopped && d < CFG.POKE_RADIUS && (pl.shotCd || 0) <= 0){
+        pokePuck(pl);
+        pl.shotCd = CFG.SHOT_COOLDOWN;
+      }
     }
 
     const s = samplePath(pl.path, pl.t);
@@ -897,6 +955,21 @@ function pointInPolygon(poly, px, py){
   return inside;
 }
 
+/* Пересекает ли отрезок (ax,ay)-(bx,by) отрезок (cx,cy)-(dx,dy)?
+   Возвращает точку пересечения или null. */
+function segmentIntersect(ax, ay, bx, by, cx, cy, dx, dy){
+  const r_x = bx - ax, r_y = by - ay;
+  const s_x = dx - cx, s_y = dy - cy;
+  const denom = r_x * s_y - r_y * s_x;
+  if (Math.abs(denom) < 1e-9) return null; // параллельны
+  const t = ((cx - ax) * s_y - (cy - ay) * s_x) / denom;
+  const u = ((cx - ax) * r_y - (cy - ay) * r_x) / denom;
+  if (t >= 0 && t <= 1 && u >= 0 && u <= 1){
+    return { x: ax + t * r_x, y: ay + t * r_y, t };
+  }
+  return null;
+}
+
 /* ============================================================
   подсветка ворот
    ============================================================ */
@@ -919,6 +992,27 @@ function drawGoalHighlight(){
 
   ctx.restore();
 }
+
+
+
+/* ============================================================
+   толчек
+   ============================================================ */
+function pokePuck(pl){
+  const s = samplePath(pl.path, pl.t);
+  const p = state.puck;
+  const dx = p.x - s.x, dz = p.y - s.z;
+  const len = Math.hypot(dx, dz) || 1;
+  // толкаем шайбу от игрока в сторону ворот соперника
+  const goalX = (pl.team === 'blue') ? PLAY.x + PLAY.w - 20 : PLAY.x + 20;
+  const goalY = PLAY.y + PLAY.h/2;
+  let ang = Math.atan2(goalY - p.y, goalX - p.x);
+  // небольшой разброс
+  ang += (Math.random() - 0.5) * 0.4;
+  p.vx = Math.cos(ang) * CFG.POKE_SPEED;
+  p.vz = Math.sin(ang) * CFG.POKE_SPEED;
+}
+
 
 /* ============================================================
    ИГРОВОЙ ЦИКЛ
