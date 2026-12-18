@@ -1,4 +1,4 @@
-  <!DOCTYPE html>
+ <!DOCTYPE html>
 <html lang="ru">
 <head>
 <meta charset="utf-8">
@@ -41,7 +41,7 @@ const CFG = {
   FACEOFF_DELAY:     60,
 
   GOAL_HOLD_TIME: 120,
-  PUCK_SUBSTEPS: 4,
+  PUCK_SUBSTEPS: 8,
   PASS_SPEED_RW:     10,
 
   GOALIE_CLEAR_RADIUS: 70,
@@ -580,6 +580,21 @@ function resetPuckCenter(){
   state.stuckChaser = null;
   state.stuckChaserTimer = 0;
 }
+
+/* Если шайба вылетела за борт (не в поле и не в воротах) — сброс в центр. */
+function resetPuckIfOut(){
+  const p = state.puck;
+  const inField = pointInPolygon(fieldCanvas, p.x, p.y);
+  const inRed   = pointInPolygon(redGateCanvas,  p.x, p.y);
+  const inBlue  = pointInPolygon(blueGateCanvas, p.x, p.y);
+
+  if (!inField && !inRed && !inBlue){
+    // шайба за бортом — сброс в центр
+    resetPuckCenter();
+    console.warn('Шайба за бортом — сброс в центр');
+  }
+}
+
 
 /* ============================================================
    ОТРИСОВКА
@@ -1521,6 +1536,7 @@ function loop(now){
     updatePuck(dt);
     puckVsPlayers();
     checkGoals();
+    resetPuckIfOut();   // ← если шайба за бортом — сброс в центр
 
     if (state.goalTeam && state.goalTimer > 0){
       state.goalTimer -= dt;
