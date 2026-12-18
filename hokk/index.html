@@ -1,4 +1,4 @@
- <!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="ru">
 <head>
 <meta charset="utf-8">
@@ -358,7 +358,11 @@ const state = {
   lastPasser: null,    // игрок, отдавший последний пас
   lastReceiver: null,  // игрок, принявший последний пас
   lastDirX: 0,         // направление последнего паса (единичный вектор)
-  lastDirZ: 0
+  lastDirZ: 0,
+
+  goalEntered: false,  // шайба пересекла линию ворот с поля (правильный вход)
+  goalSide: null,      // 'red' | 'blue' — в какие ворота был правильный вход
+  goalScored: false    // гол уже зафиксирован (шайба правильно пересекла линию)
 };
 
 function initGame(){
@@ -404,6 +408,10 @@ function resetPuckCenter(){
   state.lastReceiver = null;
   state.lastDirX = 0;
   state.lastDirZ = 0;
+
+  state.goalEntered = false;
+  state.goalSide = null;
+  state.goalScored = false;
 }
 
 /* ============================================================
@@ -551,19 +559,26 @@ function updatePuck(dt){
     const inBlue = pointInPolygon(blueGateCanvas, p.x, p.y);
 
     if (inRed){
-      // Красные ворота — гол синих.
-      // Проверяем, что шайба пересекла ЛИНИЮ ВОРОТ (переднюю сторону)
-      // снаружи внутрь, то есть летела ВПРАВО и её prevX был слева от линии.
+      // красные ворота — гол синих, только если шайба пересекла
+      // ПЕРЕДНЮЮ линию (со стороны поля) и летела ВПРАВО
       const crossed = segmentIntersect(
         prevX, prevY, p.x, p.y,
         redGateLine.x1, redGateLine.y1, redGateLine.x2, redGateLine.y2
       );
       if (p.vx > 0 && crossed){
+        // правильный вход с поля — гол зафиксирован
+        state.goalScored = true;
+        state.goalEntered = true;
+        state.goalSide = 'red';
         if (state.goalTeam !== 'blue'){ state.goalTeam = 'blue'; state.goalTimer = CFG.GOAL_HOLD_TIME; }
         p.vx = 0; p.vz = 0;
         break;
+      } else if (state.goalScored && state.goalSide === 'red'){
+        // гол уже зафиксирован ранее — шайба может вылететь, гол всё равно
+        p.vx = 0; p.vz = 0;
+        break;
       } else {
-        // шайба в красных воротах, но не пересекла линию с поля — выталкиваем
+        // вход с тыла/сбоку — выталкиваем обратно в поле
         p.vx = Math.abs(p.vx) * 0.5;
         p.vz *= 0.5;
         p.x -= 2;
@@ -571,14 +586,18 @@ function updatePuck(dt){
       }
     }
     if (inBlue){
-      // Синие ворота — гол красных.
-      // Проверяем пересечение передней линии синих ворот.
       const crossed = segmentIntersect(
         prevX, prevY, p.x, p.y,
         blueGateLine.x1, blueGateLine.y1, blueGateLine.x2, blueGateLine.y2
       );
       if (p.vx < 0 && crossed){
+        state.goalScored = true;
+        state.goalEntered = true;
+        state.goalSide = 'blue';
         if (state.goalTeam !== 'red'){ state.goalTeam = 'red'; state.goalTimer = CFG.GOAL_HOLD_TIME; }
+        p.vx = 0; p.vz = 0;
+        break;
+      } else if (state.goalScored && state.goalSide === 'blue'){
         p.vx = 0; p.vz = 0;
         break;
       } else {
@@ -644,30 +663,38 @@ function puckVsPlayers(){
    ============================================================ */
 
 function checkGoals(){
+  // если гол уже зафиксирован — ничего не делаем, таймер идёт в loop()
+  if (state.goalScored) return;
+
   const p = state.puck;
   const inRed  = pointInPolygon(redGateCanvas,  p.x, p.y);
   const inBlue = pointInPolygon(blueGateCanvas, p.x, p.y);
 
   if (inRed){
-    // гол синих — только если шайба остановлена в воротах после правильного входа
-    // (updatePuck уже проверил пересечение линии и остановил шайбу: p.vx = 0)
-    if (p.vx >= 0 && state.goalTeam === 'blue'){
-      return;
+    if (state.goalEntered && state.goalSide === 'red'){
+      if (state.goalTeam !== 'blue'){
+        state.goalTeam = 'blue';
+        state.goalTimer = CFG.GOAL_HOLD_TIME;
+      }
     }
-    // иначе — не гол
     return;
   }
   if (inBlue){
-    if (p.vx <= 0 && state.goalTeam === 'red'){
-      return;
+    if (state.goalEntered && state.goalSide === 'blue'){
+      if (state.goalTeam !== 'red'){
+        state.goalTeam = 'red';
+        state.goalTimer = CFG.GOAL_HOLD_TIME;
+      }
     }
     return;
   }
-  // шайба вне зон — сбрасываем таймер
+  // шайба вне зон — сбрасываем таймер и флаг правильного входа
   if (state.goalTeam){
     state.goalTeam = null;
     state.goalTimer = 0;
   }
+  state.goalEntered = false;
+  state.goalSide = null;
 }
 
 /* ============================================================
@@ -1044,6 +1071,7 @@ function loop(now){
         state.faceoffTimer = CFG.FACEOFF_DELAY;
         state.goalTeam = null;
         state.goalTimer = 0;
+        state.goalScored = false;
         resetPuckCenter();
       }
     }
