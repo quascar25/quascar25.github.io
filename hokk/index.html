@@ -11,6 +11,7 @@
 <body>
 <canvas id="cv" width="900" height="630"></canvas>
 <script>
+
 /* ============================================================
    ПАРАМЕТРЫ (крутить здесь)
    ============================================================ */
@@ -71,16 +72,26 @@ const soundBtn = {
 const goalieSliderBlue = {
   x: 0, y: 0, w: 0, h: 0,
   value: 0.5,
-  dragging: false
+  dragging: false,
+  hover: false,      // мышь над шкалой (PC)
+  swingDir: 0,       // -1 = влево, +1 = вправо (удар)
+  swingTimer: 0      // таймер ударного поворота
 };
 const goalieSliderRed = {
   x: 0, y: 0, w: 0, h: 0,
   value: 0.5,
-  dragging: false
+  dragging: false,
+  hover: false,
+  swingDir: 0,
+  swingTimer: 0
 };
 const SLIDER_W = 14;
 const SLIDER_PAD = 10;
 const SLIDER_KNOB_R = 10;
+
+/* Параметры удара вратаря */
+const GOALIE_SWING_TIME = 18;      // кадров, длительность ударного поворота
+const GOALIE_SWING_ANGLE = Math.PI / 2.2;  // угол удара (рад)
 
 const TICKER_TEXT = [
   'СИНИЕ АТАКУЮТ ОПАСНО: БРОСОК ОТ СИНЕЙ ЛИНИИ',
@@ -396,7 +407,6 @@ Promise.all([
   console.error(err);
 });
 
-/* Загружаем звук (не блокирует игру, если файла нет — просто не будет звука) */
 hockeySound = new Audio('hokfon.mp3');
 hockeySound.loop = true;
 hockeySound.volume = 0.4;
@@ -581,7 +591,6 @@ function resetPuckCenter(){
   state.stuckChaserTimer = 0;
 }
 
-/* Если шайба вылетела за борт (не в поле и не в воротах) — сброс в центр. */
 function resetPuckIfOut(){
   const p = state.puck;
   const inField = pointInPolygon(fieldCanvas, p.x, p.y);
@@ -589,12 +598,10 @@ function resetPuckIfOut(){
   const inBlue  = pointInPolygon(blueGateCanvas, p.x, p.y);
 
   if (!inField && !inRed && !inBlue){
-    // шайба за бортом — сброс в центр
     resetPuckCenter();
     console.warn('Шайба за бортом — сброс в центр');
   }
 }
-
 
 /* ============================================================
    ОТРИСОВКА
@@ -701,29 +708,14 @@ function drawScoreboard(){
   const [gx2, gy2] = toCanvas(gateBoard[2][0], gateBoard[2][1]);
   const x = Math.min(gx1,gx2), y = Math.min(gy1,gy2);
   const w = Math.abs(gx2-gx1), h = Math.abs(gy2-gy1);
-  ctx.fillStyle = 'rgba(15,15,25,0.92)';
-  ctx.fillRect(x, y, w, h);
-  ctx.strokeStyle = '#666'; ctx.lineWidth = 2; ctx.strokeRect(x, y, w, h);
   ctx.fillStyle = '#fff';
   ctx.font = 'bold 21px Arial'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  ctx.fillText(`${state.score.blue}  :  ${state.score.red}`, x + w/2, y + h/2);
-
-  ctx.font = 'bold 12px Arial';
-  ctx.fillStyle = '#6fa8ff';
-  ctx.fillText('СИН', x + w*0.12, y + h - 10);
-  ctx.fillStyle = '#ff7b7b';
-  ctx.fillText('КРАС', x + w*0.88, y + h - 10);
+  ctx.fillText(`${state.score.blue}  :  ${state.score.red}`, x + w/2, y + h/2 + 3);
 
   const bs = 18;
-  const bx = x + w - bs - soundBtn.pad;
+  const bx = x + w - bs - soundBtn.pad-8;
   const by = y + soundBtn.pad;
   soundBtn.x = bx; soundBtn.y = by; soundBtn.w = bs; soundBtn.h = bs;
-
-  ctx.fillStyle = soundEnabled ? 'rgba(59,130,246,0.9)' : 'rgba(80,80,80,0.9)';
-  ctx.fillRect(bx, by, bs, bs);
-
-  ctx.strokeStyle = '#aaa'; ctx.lineWidth = 1;
-  ctx.strokeRect(bx, by, bs, bs);
 
   ctx.save();
   ctx.translate(bx + bs/2, by + bs/2);
@@ -847,6 +839,12 @@ function drawSlider(slider, trackColor, knobColor){
   ctx.fillStyle = trackColor;
   ctx.fillRect(x, y, w, h);
 
+  // индикатор активности (hover / dragging) — лёгкая подсветка
+  if (slider.hover || slider.dragging){
+    ctx.fillStyle = 'rgba(255,255,255,0.15)';
+    ctx.fillRect(x, y, w, h);
+  }
+
   const knobY = y + value * h;
   ctx.beginPath();
   ctx.arc(cx, knobY, SLIDER_KNOB_R, 0, Math.PI * 2);
@@ -855,6 +853,18 @@ function drawSlider(slider, trackColor, knobColor){
   ctx.strokeStyle = '#fff';
   ctx.lineWidth = 2;
   ctx.stroke();
+
+  // если идёт удар — маленькая «стрелка» направления
+  if (slider.swingTimer > 0){
+    ctx.save();
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 12px Arial';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const arrow = slider.swingDir > 0 ? '▶' : '◀';
+    ctx.fillText(arrow, cx, knobY + (slider.swingDir > 0 ? 18 : -18));
+    ctx.restore();
+  }
 
   ctx.save();
   ctx.fillStyle = '#fff';
@@ -893,6 +903,12 @@ function setSliderFromPointer(slider, my){
   let v = (my - slider.y) / slider.h;
   v = Math.max(0, Math.min(1, v));
   slider.value = v;
+}
+
+/* Инициировать удар вратаря: dir = -1 (влево) или +1 (вправо) */
+function triggerGoalieSwing(slider, dir){
+  slider.swingDir = dir;
+  slider.swingTimer = GOALIE_SWING_TIME;
 }
 
 /* ============================================================
@@ -1104,14 +1120,21 @@ function updateAI(){
 
   for (const pl of state.players){
     if (pl.role === 'goalie'){
-      // Ручное управление ползунком
+      // Ручное управление: hover (PC) или dragging (тач/мышь)
       const slider = (pl.team === 'blue') ? goalieSliderBlue : goalieSliderRed;
-      if (slider.dragging){
+      const manual = slider.dragging || slider.hover;
+
+      if (manual){
+        // Вратарь едет по значению ползунка (полностью отключаем AI-движение)
         pl._ai = { mode: 'goalie', targetT: slider.value };
         pl.speedTarget = 1;
+
+        // Удар по шайбе (поворот клюшки) — если swingTimer > 0
+        // поворот выполняется в updatePlayers
         continue;
       }
 
+      // AI-управление: слежение за шайбой
       const gateX = (pl.team === 'blue') ? PLAY.x + 60 : PLAY.x + PLAY.w - 60;
       const targetZ = p.y;
       const desired = nearestT(pl.path, gateX, targetZ);
@@ -1220,7 +1243,7 @@ function updateAI(){
         pl.speedTarget = 1;
         pl._ai = { mode: 'tackle', targetT: t };
       } else {
-        const homeX = (pl.team === 'blue') ? PLAY.x + PLAY.w*0.35 : PLAY.x + PLAY.w*0.65;
+       const homeX = (pl.team === 'blue') ? PLAY.x + PLAY.w*0.35 : PLAY.x + PLAY.w*0.65;
         const t = nearestT(pl.path, homeX, PLAY.y + PLAY.h/2);
         pl.speedTarget = 0.4;
         pl._ai = { mode: 'home', targetT: t };
