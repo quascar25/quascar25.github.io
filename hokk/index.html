@@ -1,4 +1,4 @@
- <!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="ru">
 <head>
 <meta charset="utf-8">
@@ -1438,9 +1438,21 @@ function updatePlayers(dt){
       const dtT = ds / pl.path.total;
       pl.t = ((pl.t + dtT) % 1 + 1) % 1;
 
+////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
       // Поворот клюшки
       const s = samplePath(pl.path, pl.t);
-      let baseAngle = Math.atan2(state.puck.y - s.z, state.puck.x - s.x) + Math.PI/2;
+
+      // Проверяем, в зоне ли вратаря шайба (ворота + полукруг)
+      const puckInZone = isPuckInGoalieZone(pl.team);
+
+      // Если шайба в зоне — не следим за ней (поворот остаётся прежним)
+      let baseAngle;
+      if (puckInZone){
+        baseAngle = pl.angle;
+      } else {
+        baseAngle = Math.atan2(state.puck.y - s.z, state.puck.x - s.x) + Math.PI/2;
+      }
+////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
       // Если идёт удар — добавляем смещение
       if (slider.swingTimer > 0){
@@ -1490,6 +1502,27 @@ function pointInPolygon(poly, px, py){
   }
   return inside;
 }
+
+/* Зона вратаря: полигон ворот + полукруг радиусом R перед воротами */
+function isPuckInGoalieZone(team){
+  const p = state.puck;
+  const inGate = (team === 'red')
+    ? pointInPolygon(redGateCanvas, p.x, p.y)
+    : pointInPolygon(blueGateCanvas, p.x, p.y);
+  if (inGate) return true;
+
+  const gateLine = (team === 'red') ? redGateLine : blueGateLine;
+  const cx = (gateLine.x1 + gateLine.x2) / 2;
+  const cy = (gateLine.y1 + gateLine.y2) / 2;
+  const R = 70;
+  const dx = p.x - cx;
+  const dy = p.y - cy;
+  if (Math.hypot(dx, dy) > R) return false;
+  if (team === 'red') return p.x <= cx;
+  else return p.x >= cx;
+}
+
+
 
 function segmentIntersect(ax, ay, bx, by, cx, cy, dx, dy){
   const r_x = bx - ax, r_y = by - ay;
