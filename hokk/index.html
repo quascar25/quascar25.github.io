@@ -1,4 +1,4 @@
- <!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="ru">
 <head>
 <meta charset="utf-8">
@@ -85,13 +85,13 @@ const goalieSliderRed = {
   swingDir: 0,
   swingTimer: 0
 };
-const SLIDER_W = 14;
-const SLIDER_PAD = 10;
-const SLIDER_KNOB_R = 10;
+const SLIDER_W = 70;   //ширина шкалы было 14
+const SLIDER_PAD = 0;
+const SLIDER_KNOB_R = 20;   //кнопка
 
 /* Параметры удара вратаря */
-const GOALIE_SWING_TIME = 18;      // кадров, длительность ударного поворота
-const GOALIE_SWING_ANGLE = Math.PI / 2.2;  // угол удара (рад)
+const GOALIE_SWING_TIME = 8;      // кадров, длительность ударного поворота  было 18
+const GOALIE_SWING_ANGLE = Math.PI ;  // угол удара (рад)  было Math.PI / 2.2
 
 const TICKER_TEXT = [
   'СИНИЕ АТАКУЮТ ОПАСНО: БРОСОК ОТ СИНЕЙ ЛИНИИ',
@@ -459,6 +459,44 @@ function nearestT(path, px, pz){
   }
   return best.t;
 }
+
+/* Для вратаря: value (0..1) → t на рельсе, соответствующий Z.
+   value=0 → минимальный z (верх рельсы), value=1 → максимальный z (низ). */
+function tFromValue(path, value){
+  // находим min/max Z по всем точкам рельсы
+  let minZ = Infinity, maxZ = -Infinity;
+  for (const s of path.segs){
+    if (s.a[1] < minZ) minZ = s.a[1];
+    if (s.a[1] > maxZ) maxZ = s.a[1];
+    if (s.b[1] < minZ) minZ = s.b[1];
+    if (s.b[1] > maxZ) maxZ = s.b[1];
+  }
+  const targetZ = minZ + value * (maxZ - minZ);
+
+  // ищем ближайшую точку на рельсе к (любой X, targetZ)
+  // проще — искать по Z: перебираем сегменты, находим точку с Z = targetZ
+  let best = { dist: Infinity, t: 0 };
+  let acc = 0;
+  for (const s of path.segs){
+    // проекция targetZ на отрезок по Z
+    const dz = s.b[1] - s.a[1];
+    if (Math.abs(dz) < 1e-6) { acc += s.len; continue; } // горизонтальный сегмент
+    const k = (targetZ - s.a[1]) / dz;
+    if (k >= 0 && k <= 1){
+      const qx = s.a[0] + (s.b[0] - s.a[0]) * k;
+      const qz = targetZ;
+      // «расстояние» — просто 0, ищем первую подходящую точку
+      // но лучше — ближайшую по X к центру рельсы (средний X)
+      best.dist = 0;
+      best.t = (acc + s.len * k) / path.total;
+      break;
+    }
+    acc += s.len;
+  }
+  return best.t;
+}
+
+
 
 function nearestOnPath(path, px, pz){
   let best = { dist: Infinity, t: 0, x: 0, z: 0 };
@@ -1125,14 +1163,27 @@ function updateAI(){
       const manual = slider.dragging || slider.hover;
 
       if (manual){
-        // Вратарь едет по значению ползунка (полностью отключаем AI-движение)
-        pl._ai = { mode: 'goalie', targetT: slider.value };
-        pl.speedTarget = 1;
+        // value → Z → t на рельсе
+        const targetT = tFromValue(pl.path, slider.value);
 
-        // Удар по шайбе (поворот клюшки) — если swingTimer > 0
-        // поворот выполняется в updatePlayers
+        // плавное подведение к цели (как AI) — без «качания»
+        let dt = targetT - pl.t;
+        if (dt > 0.5) dt -= 1;
+        if (dt < -0.5) dt += 1;
+
+        // мёртвая зона: если вратарь почти на цели — стоп
+        if (Math.abs(dt) < 0.005){
+          pl.speedTarget = 0;
+          pl.speed = 0;
+        } else {
+          // скорость пропорциональна расстоянию, но не больше 1
+          pl.speedTarget = Math.sign(dt) * Math.min(1, Math.abs(dt) * 4);
+        }
+
+        pl._ai = { mode: 'goalie', targetT };
         continue;
       }
+
 
       // AI-управление: слежение за шайбой
       const gateX = (pl.team === 'blue') ? PLAY.x + 60 : PLAY.x + PLAY.w - 60;
@@ -1243,7 +1294,7 @@ function updateAI(){
         pl.speedTarget = 1;
         pl._ai = { mode: 'tackle', targetT: t };
       } else {
-       const homeX = (pl.team === 'blue') ? PLAY.x + PLAY.w*0.35 : PLAY.x + PLAY.w*0.65;
+        const homeX = (pl.team === 'blue') ? PLAY.x + PLAY.w*0.35 : PLAY.x + PLAY.w*0.65;
         const t = nearestT(pl.path, homeX, PLAY.y + PLAY.h/2);
         pl.speedTarget = 0.4;
         pl._ai = { mode: 'home', targetT: t };
@@ -1379,12 +1430,32 @@ function updatePlayers(dt){
     }
 
     if (pl.role === 'goalie'){
+      const slider = (pl.team === 'blue') ? goalieSliderBlue : goalieSliderRed;
+      const manual = slider.dragging || slider.hover;
+
+      // Движение по рельсе
       const ds = pl.speed * dt;
       const dtT = ds / pl.path.total;
       pl.t = ((pl.t + dtT) % 1 + 1) % 1;
 
+      // Поворот клюшки
       const s = samplePath(pl.path, pl.t);
-      pl.targetAngle = Math.atan2(state.puck.y - s.z, state.puck.x - s.x) + Math.PI/2;
+      let baseAngle = Math.atan2(state.puck.y - s.z, state.puck.x - s.x) + Math.PI/2;
+
+      // Если идёт удар — добавляем смещение
+      if (slider.swingTimer > 0){
+        slider.swingTimer -= dt;
+        // плавное нарастание и спад
+        const k = slider.swingTimer / GOALIE_SWING_TIME;      // 1 → 0
+        const swing = Math.sin((1 - k) * Math.PI) * GOALIE_SWING_ANGLE * slider.swingDir;
+        baseAngle += swing;
+        if (slider.swingTimer <= 0){
+          slider.swingTimer = 0;
+          slider.swingDir = 0;
+        }
+      }
+
+      pl.targetAngle = baseAngle;
       let da = pl.targetAngle - pl.angle;
       while (da > Math.PI) da -= Math.PI*2;
       while (da < -Math.PI) da += Math.PI*2;
@@ -1469,6 +1540,7 @@ function pokePuck(pl){
    ============================================================ */
 let audioUnlocked = false;
 
+/* --- MOUSE --- */
 cv.addEventListener('mousedown', (e) => {
   const { x, y } = getPointerPos(e);
 
@@ -1484,16 +1556,48 @@ cv.addEventListener('mousedown', (e) => {
     audioUnlocked = true;
   }
 
-  // ползунки
-  if (hitSlider(goalieSliderBlue, x, y)){ goalieSliderBlue.dragging = true; setSliderFromPointer(goalieSliderBlue, y); }
-  if (hitSlider(goalieSliderRed,  x, y)){ goalieSliderRed.dragging  = true; setSliderFromPointer(goalieSliderRed,  y); }
+  // ползунки: ЛКМ (button=0) → удар влево, ПКМ (button=2) → удар вправо
+  const leftBtn  = (e.button === 0);
+  const rightBtn = (e.button === 2);
+
+  if (hitSlider(goalieSliderBlue, x, y)){
+    goalieSliderBlue.dragging = true;
+    setSliderFromPointer(goalieSliderBlue, y);
+    if (leftBtn)  triggerGoalieSwing(goalieSliderBlue, -1);
+    if (rightBtn) triggerGoalieSwing(goalieSliderBlue, +1);
+  }
+  if (hitSlider(goalieSliderRed, x, y)){
+    goalieSliderRed.dragging = true;
+    setSliderFromPointer(goalieSliderRed, y);
+    if (leftBtn)  triggerGoalieSwing(goalieSliderRed, -1);
+    if (rightBtn) triggerGoalieSwing(goalieSliderRed, +1);
+  }
 });
 
+// Запрещаем контекстное меню на канвасе (ПКМ используется для удара)
+cv.addEventListener('contextmenu', (e) => e.preventDefault());
+
 cv.addEventListener('mousemove', (e) => {
-  if (!goalieSliderBlue.dragging && !goalieSliderRed.dragging) return;
-  const { y } = getPointerPos(e);
-  if (goalieSliderBlue.dragging) setSliderFromPointer(goalieSliderBlue, y);
-  if (goalieSliderRed.dragging)  setSliderFromPointer(goalieSliderRed,  y);
+  const { x, y } = getPointerPos(e);
+
+  // hover на ползунки (PC): активирует ручное управление
+  const overBlue = hitSlider(goalieSliderBlue, x, y);
+  const overRed  = hitSlider(goalieSliderRed,  x, y);
+
+  goalieSliderBlue.hover = overBlue || goalieSliderBlue.dragging;
+  goalieSliderRed.hover  = overRed  || goalieSliderRed.dragging;
+
+  // Если мышь двигается над ползунком — двигаем вратаря
+  if (goalieSliderBlue.dragging || (overBlue && goalieSliderBlue.dragging)){
+    setSliderFromPointer(goalieSliderBlue, y);
+  }
+  if (goalieSliderRed.dragging || (overRed && goalieSliderRed.dragging)){
+    setSliderFromPointer(goalieSliderRed, y);
+  }
+
+  // ВАЖНО: hover — активирует ручное управление, но двигает вратаря ТОЛЬКО когда мышь над шкалой
+  if (overBlue) setSliderFromPointer(goalieSliderBlue, y);
+  if (overRed)  setSliderFromPointer(goalieSliderRed,  y);
 });
 
 cv.addEventListener('mouseup', () => {
@@ -1501,6 +1605,12 @@ cv.addEventListener('mouseup', () => {
   goalieSliderRed.dragging  = false;
 });
 
+cv.addEventListener('mouseleave', () => {
+  goalieSliderBlue.hover = false;
+  goalieSliderRed.hover  = false;
+});
+
+/* --- TOUCH --- */
 cv.addEventListener('touchstart', (e) => {
   const { x, y } = getPointerPos(e);
 
@@ -1515,21 +1625,46 @@ cv.addEventListener('touchstart', (e) => {
     audioUnlocked = true;
   }
 
-  if (hitSlider(goalieSliderBlue, x, y)){ goalieSliderBlue.dragging = true; setSliderFromPointer(goalieSliderBlue, y); e.preventDefault(); }
-  if (hitSlider(goalieSliderRed,  x, y)){ goalieSliderRed.dragging  = true; setSliderFromPointer(goalieSliderRed,  y); e.preventDefault(); }
+  if (hitSlider(goalieSliderBlue, x, y)){
+    goalieSliderBlue.dragging = true;
+    goalieSliderBlue.hover = true;
+    setSliderFromPointer(goalieSliderBlue, y);
+    e.preventDefault();
+  }
+  if (hitSlider(goalieSliderRed, x, y)){
+    goalieSliderRed.dragging = true;
+    goalieSliderRed.hover = true;
+    setSliderFromPointer(goalieSliderRed, y);
+    e.preventDefault();
+  }
 }, { passive: false });
 
 cv.addEventListener('touchmove', (e) => {
-  if (!goalieSliderBlue.dragging && !goalieSliderRed.dragging) return;
   const { y } = getPointerPos(e);
-  if (goalieSliderBlue.dragging) setSliderFromPointer(goalieSliderBlue, y);
-  if (goalieSliderRed.dragging)  setSliderFromPointer(goalieSliderRed,  y);
-  e.preventDefault();
+  if (goalieSliderBlue.dragging){
+    setSliderFromPointer(goalieSliderBlue, y);
+    e.preventDefault();
+  }
+  if (goalieSliderRed.dragging){
+    setSliderFromPointer(goalieSliderRed, y);
+    e.preventDefault();
+  }
 }, { passive: false });
 
-cv.addEventListener('touchend', () => {
-  goalieSliderBlue.dragging = false;
-  goalieSliderRed.dragging  = false;
+cv.addEventListener('touchend', (e) => {
+  // отпускание пальца = удар вправо (для того вратаря, чей ползунок тащили)
+  if (goalieSliderBlue.dragging){
+    triggerGoalieSwing(goalieSliderBlue, +1);
+    goalieSliderBlue.dragging = false;
+    // hover оставляем true, чтобы вратарь не «прыгал» обратно в AI-режим,
+    // пока пользователь не уберёт палец с ползунка? — нет: на тач hover = false
+    goalieSliderBlue.hover = false;
+  }
+  if (goalieSliderRed.dragging){
+    triggerGoalieSwing(goalieSliderRed, +1);
+    goalieSliderRed.dragging = false;
+    goalieSliderRed.hover = false;
+  }
 });
 
 /* ============================================================
@@ -1559,7 +1694,7 @@ function loop(now){
     updatePuck(dt);
     puckVsPlayers();
     checkGoals();
-    resetPuckIfOut();   // ← если шайба за бортом — сброс в центр
+    resetPuckIfOut();
 
     if (state.goalTeam && state.goalTimer > 0){
       state.goalTimer -= dt;
