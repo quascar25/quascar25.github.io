@@ -701,7 +701,13 @@ function drawPlayer(player){
   const bbox = getBBox(json);
   const targetH = CFG.PLAYER_R * 2.4 * 2 * player.renderScale;
   const sc = targetH / Math.max(bbox.w, bbox.h, 1);
+  ctx.save();
+  ctx.shadowColor = 'rgba(0,0,0,0.35)';
+  ctx.shadowBlur = 4;
+  ctx.shadowOffsetX = 2;
+  ctx.shadowOffsetY = 3;
   drawPlayerShape(json, s.x, s.z, player.angle, sc);
+  ctx.restore();
 }
 
 function getBBox(json){
